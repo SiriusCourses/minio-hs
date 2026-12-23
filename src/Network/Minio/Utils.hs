@@ -153,6 +153,13 @@ isSuccessStatus sts =
   let s = HT.statusCode sts
    in (s >= 200 && s < 300)
 
+checkResponse :: (MonadIO m) => NC.Request -> Response body -> m () -> m ()
+checkResponse req resp handleError
+  | isSuccessStatus (NC.responseStatus resp) = pure ()
+  | NC.method req == HT.methodHead =
+      throwIO $ NC.HttpExceptionRequest req (NC.StatusCodeException (void resp) mempty)
+  | otherwise = handleError
+
 httpLbs ::
   MonadIO m =>
   NC.Request ->
@@ -161,8 +168,8 @@ httpLbs ::
 httpLbs req mgr = do
   respE <- liftIO $ tryHttpEx $ NC.httpLbs req mgr
   resp <- either throwIO return respE
-  unless (isSuccessStatus $ NC.responseStatus resp) $
-    case contentTypeMay resp of
+  checkResponse req resp $
+    case lookupHeader Hdr.hContentType (NC.responseHeaders resp) of
       Just "application/xml" -> do
         sErr <- parseErrResponse $ NC.responseBody resp
         throwIO sErr
@@ -179,9 +186,6 @@ httpLbs req mgr = do
       IO (NC.Response LByteString) ->
       IO (Either NC.HttpException (NC.Response LByteString))
     tryHttpEx = try
-    contentTypeMay resp =
-      lookupHeader Hdr.hContentType $
-        NC.responseHeaders resp
 
 http ::
   (MonadUnliftIO m, R.MonadResource m) =>
@@ -191,8 +195,8 @@ http ::
 http req mgr = do
   respE <- tryHttpEx $ NC.http req mgr
   resp <- either throwIO return respE
-  unless (isSuccessStatus $ NC.responseStatus resp) $
-    case contentTypeMay resp of
+  checkResponse req resp $
+    case lookupHeader Hdr.hContentType (NC.responseHeaders resp) of
       Just "application/xml" -> do
         respBody <- C.connect (NC.responseBody resp) CB.sinkLbs
         sErr <- parseErrResponse respBody
@@ -209,9 +213,6 @@ http req mgr = do
       m a ->
       m (Either NC.HttpException a)
     tryHttpEx = try
-    contentTypeMay resp =
-      lookupHeader Hdr.hContentType $
-        NC.responseHeaders resp
 
 -- Similar to mapConcurrently but limits the number of threads that
 -- can run using a quantity semaphore.
